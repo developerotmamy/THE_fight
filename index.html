@@ -514,7 +514,7 @@ document.body.appendChild(renderer.domElement);
 
 const scene = new THREE.Scene();
 scene.background = new THREE.Color(0xb9bec4);
-scene.fog = new THREE.Fog(0xb9bec4,25,110);
+scene.fog = new THREE.Fog(0xb9bec4,35,200);
 const camera = new THREE.PerspectiveCamera(72,innerWidth/innerHeight,0.05,300);
 camera.rotation.order = 'YXZ';
 scene.add(camera);
@@ -528,22 +528,144 @@ sun.shadow.bias = -0.0003;
 sun.shadow.normalBias = 0.02;
 scene.add(sun, sun.target);
 
+// Запекает рельеф из яркости канваса в normal map. Стабильнее bumpMap: тот считает рельеф через экранные производные
+// и на телефонах мерцает/«плывёт» при малейшем движении камеры.
+function heightToNormalTex(src, k){
+  const S = src.width, d = src.getContext('2d').getImageData(0,0,S,S).data;
+  const out = document.createElement('canvas'); out.width = out.height = S;
+  const oc = out.getContext('2d'), img = oc.createImageData(S,S), o = img.data;
+  const h = (x,y) => { x = (x+S)%S; y = (y+S)%S; const i = (y*S+x)*4; return (d[i]+d[i+1]+d[i+2])/765; };
+  for(let y=0; y<S; y++) for(let x=0; x<S; x++){
+    const dx = (h(x+1,y)-h(x-1,y))*k, dy = (h(x,y+1)-h(x,y-1))*k, l = Math.hypot(dx,dy,1), i = (y*S+x)*4;
+    o[i] = (-dx/l*0.5+0.5)*255; o[i+1] = (dy/l*0.5+0.5)*255; o[i+2] = (1/l*0.5+0.5)*255; o[i+3] = 255;
+  }
+  oc.putImageData(img,0,0);
+  const t = new THREE.CanvasTexture(out);
+  t.wrapS = t.wrapT = THREE.RepeatWrapping; t.anisotropy = renderer.capabilities.getMaxAnisotropy();
+  return t;
+}
+// ══ Пол: бетонные плиты 4×4 м с тёмными швами и зерном (как на референсе) ══
 const cv = document.createElement('canvas');
-cv.width = cv.height = 512;
+cv.width = cv.height = 1024;                                                     // 1 повтор = 2×2 плиты = 8 м
 const g = cv.getContext('2d');
-g.fillStyle = '#9a9a9a'; g.fillRect(0,0,512,512);
-g.strokeStyle = '#878787'; g.lineWidth = 2;
-for(let i=128;i<512;i+=128){ g.strokeRect(i,0,0,512); g.strokeRect(0,i,512,0); }
-g.strokeStyle = '#707070'; g.lineWidth = 6; g.strokeRect(0,0,512,512);
+{
+  let sd = 4242; const rnd = () => (sd = sd * 16807 % 2147483647) / 2147483647, R = (a,b) => a + (b-a)*rnd();
+  const S = 1024, Q = S/2;
+  const tiled = fn => { for(const ox of [-S,0,S]) for(const oy of [-S,0,S]){ g.save(); g.translate(ox,oy); fn(); g.restore(); } };
+  g.fillStyle = '#8d8890'; g.fillRect(0,0,S,S);                                  // светлый серо-сиреневый бетон
+  for(let sx=0; sx<2; sx++) for(let sy=0; sy<2; sy++){                            // у каждой плиты свой тон
+    const v = R(-1,1); g.fillStyle = v > 0 ? `rgba(255,250,255,${v*0.05})` : `rgba(40,35,45,${-v*0.06})`; g.fillRect(sx*Q, sy*Q, Q, Q);
+  }
+  for(let i=0; i<90; i++){                                                       // едва заметные разводы
+    const x=R(0,S), y=R(0,S), r=R(40,160), lt=rnd()<0.5, a=R(0.025,0.06);
+    tiled(()=>{ const gr=g.createRadialGradient(x,y,0,x,y,r); gr.addColorStop(0, lt?`rgba(255,252,255,${a})`:`rgba(45,40,50,${a})`); gr.addColorStop(1,'rgba(0,0,0,0)'); g.fillStyle=gr; g.fillRect(x-r,y-r,2*r,2*r); });
+  }
+  const im = g.getImageData(0,0,S,S), d = im.data;                               // мелкое зерно бетона попиксельно
+  for(let i=0; i<d.length; i+=4){
+    let n = (rnd()-0.5)*16; const r = rnd();
+    if(r < 0.035) n -= R(25,55); else if(r < 0.05) n += R(15,30);
+    d[i] += n; d[i+1] += n; d[i+2] += n;
+  }
+  g.putImageData(im,0,0);
+  for(let i=0; i<2600; i++){ g.fillStyle = `rgba(55,50,60,${R(0.12,0.3)})`; g.fillRect(R(0,S), R(0,S), R(1.5,3.5), R(1.5,3)); } // тёмные крапинки
+  for(const t of [0,Q,S]){                                                       // швы между плитами
+    g.fillStyle = 'rgba(62,58,66,0.9)';     g.fillRect(t-3,0,6,S); g.fillRect(0,t-3,S,6);
+    g.fillStyle = 'rgba(40,36,44,0.35)';    g.fillRect(t-6,0,3,S); g.fillRect(0,t-6,S,3);   // тень в шве
+    g.fillStyle = 'rgba(240,236,244,0.16)'; g.fillRect(t+3,0,2,S); g.fillRect(0,t+3,S,2);   // светлая кромка
+  }
+}
 const tex = new THREE.CanvasTexture(cv);
 tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
-tex.repeat.set(100,100);
+tex.repeat.set(50,50);                                                          // 8 м на повтор
 tex.encoding = THREE.sRGBEncoding;
 tex.anisotropy = renderer.capabilities.getMaxAnisotropy();
-const floor = new THREE.Mesh(new THREE.PlaneGeometry(400,400), new THREE.MeshStandardMaterial({map:tex,roughness:0.95}));
+const floorGeo = new THREE.PlaneGeometry(400,400,100,100);
+{ // крупные пятна (ломают повтор текстуры) + тень у подножия скал
+  const pos = floorGeo.attributes.position, col = new Float32Array(pos.count*3);
+  for(let i=0;i<pos.count;i++){
+    const x = pos.getX(i), z = pos.getY(i);
+    let v = 0.97 + 0.02*Math.sin(x*0.071+1.3)*Math.sin(z*0.053+0.4) + 0.015*Math.sin(x*0.021+z*0.017+2.1);
+    const d = 79 - Math.max(Math.abs(x),Math.abs(z));                          // 79 = внутренняя граница стен (ARENA.inner)
+    if(d < 7) v *= 0.58 + 0.42*Math.max(0,d)/7;
+    col[i*3] = v; col[i*3+1] = v; col[i*3+2] = v*1.01;
+  }
+  floorGeo.setAttribute('color', new THREE.BufferAttribute(col,3));
+}
+const floor = new THREE.Mesh(floorGeo, new THREE.MeshStandardMaterial({map:tex, normalMap:heightToNormalTex(cv,2.2), normalScale:new THREE.Vector2(0.6,0.6), vertexColors:true, roughness:1, metalness:0}));
 floor.rotation.x = -Math.PI/2;
 floor.receiveShadow = true;
 scene.add(floor);
+// ══ Арена: конечный мир, окружённый стенами ══
+const ARENA = { half:80, wallH:6, thick:2 };
+ARENA.inner = ARENA.half - ARENA.thick/2;          // внутренняя граница стены
+(function buildArena(){
+  // Скалистые стены: ступенчатые глыбы + процедурная текстура камня (трещины, прожилки, пятна, рельеф)
+  let sd = 1337; const rnd = () => (sd = sd * 16807 % 2147483647) / 2147483647;   // фиксированный сид → у всех одинаковые скалы
+  const R = (a,b) => a + (b-a)*rnd();
+  const TILE = 9;                                                                // метров на один повтор текстуры
+  const S = 512, cv = document.createElement('canvas'); cv.width = cv.height = S;
+  const c = cv.getContext('2d');
+  c.fillStyle = '#7f8689'; c.fillRect(0,0,S,S);
+  const tiled = fn => { for(const ox of [-S,0,S]) for(const oy of [-S,0,S]){ c.save(); c.translate(ox,oy); fn(); c.restore(); } };
+  for(let i=0;i<170;i++){                                                        // угловатые пятна камня
+    const x=R(0,S), y=R(0,S), r=R(14,70), n=4+Math.floor(R(0,3)), lt=rnd()<0.45, a=R(0.05,0.15);
+    const pts=[]; for(let k=0;k<n;k++){ const t=k/n*Math.PI*2+R(-0.3,0.3), rr=r*R(0.55,1); pts.push([x+Math.cos(t)*rr, y+Math.sin(t)*rr*R(0.8,1.6)]); }
+    tiled(()=>{ c.fillStyle = lt ? `rgba(200,208,212,${a})` : `rgba(28,34,38,${a})`; c.beginPath(); pts.forEach(([px,py],k)=>k?c.lineTo(px,py):c.moveTo(px,py)); c.closePath(); c.fill(); });
+  }
+  for(let i=0;i<55;i++){                                                         // вертикальные прожилки
+    const x=R(0,S), y=R(0,S), L=R(80,460), w=R(1,3.5), a=R(0.1,0.28);
+    tiled(()=>{ c.strokeStyle=`rgba(30,36,40,${a})`; c.lineWidth=w; c.beginPath(); c.moveTo(x,y); let px=x; for(let t=0;t<L;t+=24){ px+=R(-3,3); c.lineTo(px,y+t); } c.stroke(); });
+  }
+  for(let i=0;i<14;i++){                                                         // глубокие трещины со светлой кромкой
+    const pts=[]; let x=R(0,S), y=R(0,S); const L=R(120,420);
+    for(let t=0;t<L;t+=R(12,30)){ x+=R(-9,9); y+=R(12,30); pts.push([x,y]); }
+    tiled(()=>{
+      c.lineJoin='miter';
+      c.strokeStyle='rgba(225,232,236,0.14)'; c.lineWidth=2; c.beginPath(); pts.forEach(([px,py],k)=>k?c.lineTo(px+2,py):c.moveTo(px+2,py)); c.stroke();
+      c.strokeStyle='rgba(18,22,26,0.7)'; c.lineWidth=R(1.5,3); c.beginPath(); pts.forEach(([px,py],k)=>k?c.lineTo(px,py):c.moveTo(px,py)); c.stroke();
+    });
+  }
+  for(let i=0;i<7;i++){ const y=R(0,S), a=R(0.04,0.09); tiled(()=>{ c.fillStyle=`rgba(25,30,34,${a})`; c.fillRect(0,y,S,R(2,6)); }); } // пласты
+  for(let i=0;i<3200;i++){ const v=rnd()<0.5?255:0; c.fillStyle=`rgba(${v},${v},${v},${R(0.04,0.13)})`; c.fillRect(R(0,S),R(0,S),R(1,3),R(1,3)); } // зерно
+  const tex = new THREE.CanvasTexture(cv);
+  tex.wrapS = tex.wrapT = THREE.RepeatWrapping; tex.encoding = THREE.sRGBEncoding;
+  tex.anisotropy = renderer.capabilities.getMaxAnisotropy();
+  const rockM = new THREE.MeshStandardMaterial({ map:tex, normalMap:heightToNormalTex(cv,4), normalScale:new THREE.Vector2(1,1), vertexColors:true, roughness:1, metalness:0, flatShading:true });
+  const F = ARENA.inner, H = ARENA.half;
+  // Геометрия под размер глыбы: UV в метрах (текстура не растягивается) + цвет вершин: тень у подножия и свой оттенок у каждой глыбы
+  const rockGeo = (w,h,d,y0) => {
+    const g = new THREE.BoxGeometry(w,h,d), uv = g.attributes.uv, pos = g.attributes.position;
+    const dims = [[d,h],[d,h],[w,d],[w,d],[w,h],[w,h]], ou = rnd(), ov = rnd();
+    for(let f=0; f<6; f++) for(let k=0; k<4; k++){ const i=f*4+k; uv.setXY(i, uv.getX(i)*dims[f][0]/TILE + ou, uv.getY(i)*dims[f][1]/TILE + ov); }
+    const t = R(0.78,1.08), tg = R(0.98,1.04), tb = R(0.97,1.05), col = new Float32Array(pos.count*3);
+    for(let i=0; i<pos.count; i++){
+      const wy = pos.getY(i) + h/2 + y0, ao = 0.5 + 0.5*Math.min(1, wy/16);
+      col[i*3] = t*ao; col[i*3+1] = t*ao*tg; col[i*3+2] = t*ao*tb;
+    }
+    g.setAttribute('color', new THREE.BufferAttribute(col,3));
+    return g;
+  };
+  for(let side=0; side<4; side++){
+    const g = new THREE.Group(); g.rotation.y = side*Math.PI/2; scene.add(g);
+    // inset — насколько лицевая грань утоплена за линию стены (≥0, чтобы не торчать в арену)
+    const put = (u,y0,w,h,d,inset,ry=0) => {
+      const b = new THREE.Mesh(rockGeo(w,h,d,y0), rockM);
+      b.position.set(u, y0 + h/2, -(F + inset + d/2)); b.rotation.y = ry;
+      b.receiveShadow = true; g.add(b); return b;
+    };
+    put(0,0,2*H+60,20,8,7);                                                       // сплошной задник без щелей
+    for(let u=-H-16; u<H+16;){
+      const w = R(7,15), h = R(19,33), d = R(9,14), c0 = u + w/2;
+      put(c0,0,w,h,d,R(0.7,2.4),R(-0.05,0.05));                                  // основная глыба
+      if(rnd()<0.65) put(c0+R(-w/4,w/4),h-0.5,w*R(0.35,0.75),R(3,9),d*R(0.5,0.8),R(1.5,4)); // уступ сверху
+      if(rnd()<0.35) put(c0+R(-w/3,w/3),h-1,R(2,4),R(2,5),R(3,5),R(2,5),R(-0.3,0.3)); // зубец
+      if(rnd()<0.7)  put(u+R(0,1.5),0,R(1.2,2.6),h*R(0.55,0.95),R(1.5,3),0.05);  // вертикальное ребро
+      if(rnd()<0.5)  put(c0+R(-w/3,w/3),0,R(3,7),R(0.8,2.6),R(2,3.5),0,R(-0.12,0.12)); // осыпь у подножия
+      u += w*R(0.82,0.97);
+    }
+  }
+})();
+function arenaClampCam(c){ const L = ARENA.inner - 0.35; c.x = Math.max(-L, Math.min(L, c.x)); c.z = Math.max(-L, Math.min(L, c.z)); }
 // ══ [/БЛОК 1] ══
 
 // ╔═══════════════════════════════════════════════════════════════╗
@@ -1637,6 +1759,70 @@ const ANIMS = {
     };
   }},
 
+  // Варианты реакции на удар: общий профиль силы по времени
+  // (резкий набег, удержание, плавный возврат)
+  hitFlinch: {layer:'action', dur:1, fade:0.03, fadeOut:0.14, proc:(u, ctx)=>{
+    // Отдача с прикрытием: отшатывается назад и вниз, руки вскидывает к лицу
+    const pwr = ctx.hitPower || 1, hz = ctx.hitZ ?? 1, s = ctx.hitSide || 1;
+    let k;
+    if(u < 0.12) k = EASE.out(u / 0.12);
+    else if(u < 0.55) k = 1 - 0.12 * ((u - 0.12) / 0.43);
+    else k = 0.88 * (1 - EASE.inOut((u - 0.55) / 0.45));
+    const w = k + (u < 0.55 ? Math.sin(u * 36) * 0.03 * pwr * (1 - u) : 0);
+    return {
+      root: { x: 0.10 * pwr * hz * w, y: -0.12 * s * w },
+      spine:{ x: 0.30 * pwr * hz * w, y: 0.14 * s * w, z: -0.08 * s * w },
+      neck: { x: -0.12 * w, y: 0.10 * s * w },
+      shL:  { x: 1.45 * w, z: 0.38 * w, pz: 0.08 * w },
+      shR:  { x: 1.35 * w, z: -0.38 * w, pz: 0.08 * w },
+      hipL: { x: 0.30 * pwr * hz * w, pz: -0.05 * hz * w },
+      hipR: { x: -0.36 * pwr * hz * w, pz: 0.07 * hz * w },
+      pos:  { y: -0.14 * pwr * w, z: 0.20 * pwr * hz * w }
+    };
+  }},
+
+  hitHead: {layer:'action', dur:1, fade:0.03, fadeOut:0.14, proc:(u, ctx)=>{
+    // Удар в голову: голова и плечи резко уходят вбок, руки разлетаются
+    const pwr = ctx.hitPower || 1, hz = ctx.hitZ ?? 1, s = ctx.hitSide || 1;
+    let k;
+    if(u < 0.1) k = EASE.out(u / 0.1);
+    else if(u < 0.45) k = 1 - 0.2 * ((u - 0.1) / 0.35);
+    else k = 0.8 * (1 - EASE.inOut((u - 0.45) / 0.55));
+    const snap = u < 0.3 ? Math.sin(u * 50) * 0.05 * (0.3 - u) * 3 : 0;
+    const w = k + snap;
+    return {
+      root: { x: 0.06 * pwr * hz * w, y: -0.32 * s * pwr * w },
+      spine:{ x: 0.20 * pwr * hz * w, y: 0.42 * s * pwr * w, z: -0.26 * s * pwr * w },
+      neck: { x: 0.28 * pwr * hz * w, y: -0.95 * s * pwr * w },
+      shL:  { x: -0.55 * w, z: -0.70 * w, pz: 0.04 * w },
+      shR:  { x: -0.15 * w, z:  0.55 * w, pz: 0.04 * w },
+      hipL: { x: 0.18 * pwr * w, pz: -0.03 * w },
+      hipR: { x: -0.22 * pwr * w, pz: 0.04 * w },
+      pos:  { y: -0.06 * pwr * w, z: 0.08 * pwr * hz * w }
+    };
+  }},
+
+  hitStagger: {layer:'action', dur:1, fade:0.03, fadeOut:0.16, proc:(u, ctx)=>{
+    // Сильный удар: корпус разворачивает, боец шатается, размахивая руками
+    const pwr = ctx.hitPower || 1, hz = ctx.hitZ ?? 1, s = ctx.hitSide || 1;
+    let k;
+    if(u < 0.12) k = EASE.out(u / 0.12);
+    else if(u < 0.62) k = 1;
+    else k = 1 - EASE.inOut((u - 0.62) / 0.38);
+    const reel = Math.sin(u * Math.PI * 2.4) * (1 - u);   // покачивание туда-обратно
+    const w = k;
+    return {
+      root: { x: 0.10 * pwr * hz * w, y: (0.55 * s + 0.25 * reel) * pwr * w },
+      spine:{ x: 0.38 * pwr * hz * w, y: (0.50 * s - 0.30 * reel) * pwr * w, z: -0.20 * s * pwr * w + 0.12 * reel * w },
+      neck: { x: 0.30 * pwr * hz * w, y: -0.40 * s * w + 0.25 * reel * w },
+      shL:  { x: (-0.40 + 0.35 * reel) * w, z: -1.05 * w, pz: 0.05 * w },
+      shR:  { x: (-0.30 - 0.35 * reel) * w, z:  1.05 * w, pz: 0.05 * w },
+      hipL: { x: (0.36 + 0.15 * reel) * pwr * w, pz: -0.06 * w },
+      hipR: { x: (-0.42 + 0.15 * reel) * pwr * w, pz: 0.06 * w },
+      pos:  { y: -0.13 * pwr * w, z: 0.18 * pwr * hz * w }
+    };
+  }},
+
   // Отлёт от сильного удара и падение на землю (жёсткое «игрушечное» тело:
   // кувырок вокруг центра, при ударе вплотную — полный оборот)
   knockdownFly: {layer:'action', loop:true, fade:0.04, fadeOut:0.15, proc:(t, ctx)=>{
@@ -2574,6 +2760,8 @@ const COMBAT_CFG = {
   fallDmgNormal: 1
 };
 
+const _rv1=new THREE.Vector3(),_rv2=new THREE.Vector3(),_rd=new THREE.Vector3(),_ru=new THREE.Vector3(),_rr=new THREE.Vector3(),_rf=new THREE.Vector3(),_rw=new THREE.Vector3();
+const _rm=new THREE.Matrix4(),_rqT=new THREE.Quaternion(),_rq=new THREE.Quaternion(),_rqR=new THREE.Quaternion();
 class Fighter{
   constructor({ id, name, rigObj, anim:customAnim=null, isLocal=false, isRemote=false, showOverhead=false, startPos=[0,0,0], yaw=0 }){
     this.id = id;
@@ -2634,7 +2822,7 @@ class Fighter{
     this.lunge = 0; this.prep = 0; this.dashVX = 0; this.dashVZ = 0; this.dashCd = 0; this.dashFxT = 0; this.dashFxAcc = 0; this.dashDX = 0; this.dashDZ = -1; this.queueDash = false;
     this.hp = this.maxHp; this.trailHp = this.maxHp;
     this.koPending = false;
-    this.state = 'idle'; this.kdPhase = '';
+    this.state = 'idle'; this.kdPhase = ''; this.rd = null;
     this.stunTimer = 0; this.kdTimer = 0; this.invulnTimer = 0;
     this.combo = 0; this.comboTimer = 0; this.attackCd = 1;
     this.netTarget = null; this.lastSeq = -1; this.localHitLockUntil = 0;
@@ -2647,10 +2835,10 @@ class Fighter{
     return this.state === 'hitstun' || this.state === 'knockdown';
   }
 
-  isInvulnerable(){
+  isInvulnerable(serious){
     if(this.invulnTimer > 0) return true;
     if(this.state !== 'knockdown') return false;
-    if(this.kdPhase === 'down') return true;
+    if(this.kdPhase === 'down') return !serious;   // лежачего достаёт только серьёзный удар (ударная волна)
     // На вставании защита только в первой половине: к концу подъёма его уже можно бить
     return this.kdPhase === 'getup' && this.kdTimer > COMBAT_CFG.kdGetupTime * 0.45;
   }
@@ -2668,13 +2856,13 @@ class Fighter{
     }
   }
 
-  onKnockdownImpact(impact, first){
+  onKnockdownImpact(impact, first, dmg){
     const k = Math.min(1.8, impact / 9);
     const big = first ? 1 : 0.45;
     let willDie = this.koPending;
-    if(first){
+    if(first || dmg > 0.5){
       // Урон от падения: считает владелец бойца (сетевой соперник синхронизируется по hp)
-      const fall = this.kdFallDmg || 0;
+      const fall = dmg != null ? dmg : (this.kdFallDmg || 0);
       if(!this.isRemote) this.takeFallDamage(fall);
       willDie = this.koPending || (this.isRemote && this.hp - fall <= 0);
       combatFX.spawnHit(new THREE.Vector3(this.pos.x, this.pos.y + 0.35, this.pos.z), new THREE.Vector3(0, 1, 0), 10);
@@ -2686,6 +2874,147 @@ class Fighter{
       else if(willDie)   combatFX.spawnGroundCrack(this.pos, k * 0.9);                    // добит обычными ударами → трещина
     }
     if(typeof camShake !== 'undefined') camShake = Math.max(camShake, (this.isLocal ? 2.6 : 1.3) * k * big);
+  }
+
+  // ===== Физический регдолл (PBD): 11 точек, жёсткий торс, конусные ограничения суставов =====
+  ragdollInit(){
+    this.root.updateMatrixWorld(true);
+    const J=this.J, W=(j,x,y,z)=>j.localToWorld(new THREE.Vector3(x,y,z));
+    const dir=(j,sg)=>j.localToWorld(_rv1.set(0,sg,0)).sub(j.getWorldPosition(_rv2)).normalize().clone();
+    const pts=[W(J.spine,0,0,0),W(J.spine,0,0.72,0),null,W(J.spine,-0.37,0.64,0),null,W(J.spine,0.37,0.64,0),null,W(J.spine,-0.12,0,0),null,W(J.spine,0.12,0,0),null];
+    const lim=[[2,1,J.neck,1,0.245],[4,3,J.shL,-1,0.52],[6,5,J.shR,-1,0.52],[8,7,J.hipL,-1,0.6],[10,9,J.hipR,-1,0.6]];
+    for(const [e,a,j,sg,L] of lim) pts[e]=pts[a].clone().addScaledVector(dir(j,sg),L);
+    const P=pts.map((p,i)=>({p,o:p.clone(),v:new THREE.Vector3(),pv:new THREE.Vector3(),r:i===2?0.24:0.12,vin:0}));
+    const S=[], T=[0,1,3,5,7,9];
+    for(let i=0;i<6;i++) for(let k=i+1;k<6;k++) S.push([T[i],T[k],P[T[i]].p.distanceTo(P[T[k]].p)]);
+    for(const [e,a,,,L] of lim) S.push([a,e,L]);
+    this.rd={P,S,t:0,lastImp:-1};
+  }
+  ragdollKick(){
+    const P=this.rd.P, kb=Math.hypot(this.vx,this.vz), hx=kb?this.vx/kb:0, hz=kb?this.vz/kb:0;
+    const sp=1+(this.kdSpin||0)*0.7, R=()=>(Math.random()-0.5)*2;
+    _rw.set(R(),R()*1.5,R()).multiplyScalar(2.5+kb*0.15);           // случайное вращение → каждое падение своё
+    for(const q of P){
+      const d=(q.p.y-P[0].p.y)*kb*0.32*sp;                           // верх тела толкаем сильнее → корпус опрокидывается
+      q.v.x+=this.vx+hx*d; q.v.y+=this.vy; q.v.z+=this.vz+hz*d;
+      q.v.add(_rv1.crossVectors(_rw,_rv2.subVectors(q.p,P[0].p)));
+    }
+    this.vx=this.vy=this.vz=0;
+    this.rd.t=0; this.rd.lastImp=-1; this.rd.dmgLeft=(this.kdFallDmg||0)*1.4;   // новый полёт — новый бюджет урона
+  }
+  ragdollFrame(){
+    const P=this.rd.P;
+    _ru.subVectors(P[1].p,P[0].p).normalize();
+    _rr.subVectors(P[5].p,P[3].p); _rr.addScaledVector(_ru,-_rr.dot(_ru)).normalize();
+    _rf.crossVectors(_ru,_rr);                                       // перёд персонажа
+  }
+  ragdollCones(){
+    const P=this.rd.P; this.ragdollFrame();
+    const cone=(a,b,c,cm)=>{
+      const A=P[a].p,B=P[b].p; _rv1.subVectors(B,A); const L=_rv1.length()||1e-6; _rv1.divideScalar(L);
+      const d=_rv1.dot(c); if(d>=cm) return;
+      _rv2.copy(_rv1).addScaledVector(c,-d); if(_rv2.lengthSq()<1e-8) _rv2.copy(_rf); _rv2.normalize();
+      B.copy(A).addScaledVector(c,cm*L).addScaledVector(_rv2,Math.sqrt(1-cm*cm)*L);
+    };
+    _rd.copy(_ru).multiplyScalar(-0.766).addScaledVector(_rf,0.643);  // ноги: сгиб вперёд до ~110°, назад ~30°
+    cone(7,8,_rd,0.342); cone(9,10,_rd,0.342);
+    _rd.copy(_ru).multiplyScalar(0.97).addScaledVector(_rf,0.24);    // голова: ±45°
+    cone(1,2,_rd,0.707);
+    _rd.copy(_ru).negate(); cone(3,4,_rd,-0.94); cone(5,6,_rd,-0.94);
+  }
+  ragdollStep(dt){
+    if(!this.rd) this.ragdollInit();
+    if(this.vx||this.vy||this.vz) this.ragdollKick();               // новый удар по лежащему тоже физический
+    const rd=this.rd, P=rd.P, n=3, h=Math.min(dt,1/30)/n; let imp=0, wimp=0, wax='x', wsg=1, wpt=null;
+    for(let s=0;s<n;s++){
+      for(const q of P){ q.v.y-=CFG.gravity*h; q.o.copy(q.p); q.p.addScaledVector(q.v,h); q.vin=q.v.y; q.pv.copy(q.v); }
+      for(let it=0;it<6;it++){
+        for(const [a,b,L] of rd.S){
+          const A=P[a].p,B=P[b].p; _rd.subVectors(B,A); const l=_rd.length()||1e-6, k=(l-L)/l*0.5;
+          A.addScaledVector(_rd,k); B.addScaledVector(_rd,-k);
+        }
+        this.ragdollCones();
+        for(const q of P){
+          if(q.p.y<q.r) q.p.y=q.r;
+          const L=ARENA.inner-q.r;                                   // стены арены
+          if(q.p.x>L) q.p.x=L; else if(q.p.x<-L) q.p.x=-L;
+          if(q.p.z>L) q.p.z=L; else if(q.p.z<-L) q.p.z=-L;
+        }
+      }
+      const f=Math.exp(-9*h);
+      P.forEach((q,i)=>{
+        q.v.subVectors(q.p,q.o).divideScalar(h);
+        if(q.p.y<=q.r+0.002){
+          q.v.x*=f; q.v.z*=f;                                        // трение о землю
+          if(q.vin<-3) q.v.y=Math.max(q.v.y,-q.vin*0.22);            // небольшой отскок
+          if(i<4||i===5||i===7||i===9) imp=Math.max(imp,-q.vin);
+        }
+        const WL=ARENA.inner-q.r-0.002;
+        for(const ax of ['x','z']){
+          const sg=Math.sign(q.p[ax]), vin=q.pv[ax]*sg;                // скорость в сторону стены до удара
+          if(Math.abs(q.p[ax])>=WL && vin>0){
+            q.v[ax]=-vin*sg*0.25;                                      // отскок: стена гасит ~75% скорости
+            q.v[ax==='x'?'z':'x']*=0.8; q.v.y*=0.85;                    // трение о стену
+            if((i<4||i===5||i===7||i===9) && vin>wimp){ wimp=vin; wax=ax; wsg=sg; wpt=q.p.clone(); }
+          }
+        }
+      });
+    }
+    rd.t+=dt;
+    this.pos.set(P[0].p.x,0,P[0].p.z);
+    if(wimp>0) this.ragdollImpact(wimp, wpt, new THREE.Vector3(wax==='x'?-wsg:0, 0, wax==='z'?-wsg:0));
+    if(imp>0) this.ragdollImpact(imp, null, null);
+    if(this.kdPhase==='fly'){
+      let sp=0; for(const q of P) sp+=q.v.length(); sp/=P.length;
+      if(rd.t>0.35 && sp<0.8 && P[0].p.y<0.6){
+        if(this.kdImpacts===0){ this.kdImpacts=1; this.onKnockdownImpact(4,true,0); }
+        this.kdPhase='down'; this.kdLandT=0;
+        this.kdTimer=this.koPending ? COMBAT_CFG.kdKoTime : (this.kdDownOverride || COMBAT_CFG.kdDownTime);
+        smoke.burst(this.pos.x,0,this.pos.z,7,2.0,0.35,0.55);
+      }
+    }
+  }
+  applyRagdoll(){
+    const P=this.rd.P, J=this.J; this.ragdollFrame();
+    _rm.makeBasis(_rr,_ru,_rv1.copy(_rf).negate()); _rqT.setFromRotationMatrix(_rm);
+    _rqR.copy(this.root.quaternion).invert();
+    this.body.quaternion.copy(_rqR).multiply(_rqT);
+    this.body.position.copy(P[0].p).sub(this.pos).applyQuaternion(_rqR).sub(_rv1.set(0,0.72,0).applyQuaternion(this.body.quaternion));
+    J.spine.quaternion.identity();
+    const seg=(j,a,b,sg)=>{
+      _rv1.subVectors(P[b].p,P[a].p).normalize(); _rv2.set(0,sg,0).applyQuaternion(_rqT);
+      _rq.setFromUnitVectors(_rv2,_rv1).multiply(_rqT);
+      j.quaternion.copy(_rqT).invert().multiply(_rq);
+    };
+    seg(J.neck,1,2,1); seg(J.shL,3,4,-1); seg(J.shR,5,6,-1); seg(J.hipL,7,8,-1); seg(J.hipR,9,10,-1);
+  }
+  endRagdoll(){
+    if(!this.rd) return;
+    this.ragdollFrame(); const P=this.rd.P;
+    this.kdFaceUp=_rf.y>=0?1:-1;                                     // как реально лёг — так и встаёт
+    this.yaw=this.kdFaceUp>0 ? Math.atan2(_ru.x,_ru.z) : Math.atan2(-_ru.x,-_ru.z);
+    this.pos.set(P[0].p.x,0,P[0].p.z); this.anim.ctx.kdFaceUp=this.kdFaceUp;
+    this.body.position.set(0,0,0); this.body.quaternion.identity();
+    for(const k of ['spine','neck','shL','shR','hipL','hipR']) this.J[k].quaternion.identity();
+    this.rd=null; this.vx=this.vy=this.vz=0;
+  }
+
+  // Удар регдолла о пол/стену: урон ∝ реальной скорости удара, общий урон за полёт ограничен бюджетом
+  ragdollImpact(sp, pt, nrm){
+    const rd = this.rd; if(sp < 4 || rd.t - rd.lastImp < 0.18) return;
+    rd.lastImp = rd.t;
+    const dmg = Math.min(rd.dmgLeft, (this.kdFallDmg || 0) * Math.min(1.4, (sp - 3) / 7));
+    rd.dmgLeft -= dmg;
+    const first = this.kdImpacts++ === 0;
+    if(nrm) this.onWallImpact(sp, pt, nrm, dmg); else this.onKnockdownImpact(sp, first, dmg);
+  }
+  onWallImpact(sp, pt, nrm, dmg){
+    const k = Math.min(1.8, sp / 9);
+    if(!this.isRemote) this.takeFallDamage(dmg);
+    combatFX.spawnHit(new THREE.Vector3(pt.x, pt.y, pt.z), nrm.clone(), Math.round(10 + 8 * k));
+    for(let i = 0; i < 3; i++) smoke.burst(pt.x + nrm.x * 0.4, Math.max(0.2, pt.y + (i - 1) * 0.7), pt.z + nrm.z * 0.4, Math.round(5 + 6 * k), 1.6 + 1.2 * k, 0.4 + 0.2 * k, 0.7);
+    smoke.burst(pt.x + nrm.x * 0.6, 0, pt.z + nrm.z * 0.6, Math.round(6 + 6 * k), 2 + k, 0.45, 0.8);   // осыпь пыли у подножия
+    if(typeof camShake !== 'undefined') camShake = Math.max(camShake, (this.isLocal ? 2.6 : 1.3) * k);
   }
 
   heal(amount){
@@ -2854,7 +3183,7 @@ class Fighter{
   }
 
   applyHit(hit){
-    if(this.isInvulnerable()) return false;
+    if(this.isInvulnerable(hit.serious)) return false;
 
     this.hp = Math.max(0, this.hp - hit.damage);
     this.hitFlash = 0; // свечение при попадании убрано
@@ -2912,7 +3241,13 @@ class Fighter{
       this.anim.ctx.hitPower = heavy ? 1.45 : 1.0;
       this.anim.ctx.hitZ = hitZ;
       this.anim.ctx.hitX = hitX;
-      this.anim.play('hitStun', { restart:true, speed: 1 / this.stunDur, fade:0.03 });
+      this.anim.ctx.hitSide = hitX > 0.2 ? 1 : hitX < -0.2 ? -1 : (Math.random() < 0.5 ? -1 : 1);
+      // Случайная реакция; та же подряд не повторяется
+      const pool = heavy ? ['hitStun', 'hitFlinch', 'hitStagger', 'hitHead'] : ['hitStun', 'hitFlinch', 'hitHead'];
+      let clip;
+      do { clip = pool[Math.floor(Math.random() * pool.length)]; } while(clip === this.lastHitClip && pool.length > 1);
+      this.lastHitClip = clip;
+      this.anim.play(clip, { restart:true, speed: 1 / this.stunDur, fade:0.03 });
     }
     return true;
   }
@@ -2922,7 +3257,7 @@ class Fighter{
     if(!this.isRemote){
       const DASH_SPEED = 44;
       this.dashVX = dx * DASH_SPEED; this.dashVZ = dz * DASH_SPEED;
-      this.dashCd = 1.3;
+      this.dashCd = 6.5;
       if(this.isLocal && typeof NET !== 'undefined' && NET.isConnected()) NET.sendEvent({ kind:'dash' });
     }
     this.dashFxT = 0.5; this.dashFxAcc = 0;
@@ -3059,6 +3394,9 @@ class Fighter{
       this.lunge = 0;
     }
 
+    if(this.rd || (downed && !this.isRemote && this.kdPhase !== 'getup')){
+      this.ragdollStep(dt);
+    } else {
     this.pos.x += this.vx * dt;
     this.pos.z += this.vz * dt;
     const drag = (downed && this.kdPhase === 'fly') ? Math.exp(-1.2 * dt) : (downed ? Math.exp(-4.2 * dt) : Math.exp(-8.5 * dt));
@@ -3113,6 +3451,8 @@ class Fighter{
       }
     }
 
+    }
+
     if(this.state === 'hitstun'){
       this.stunTimer -= dt;
       if(this.stunTimer <= 0) this.state = 'idle';
@@ -3137,6 +3477,7 @@ class Fighter{
             this.koPending = false;
             if(this.isLocal) showToast('Раунд обновлён!');
           }
+          this.endRagdoll();
           this.kdPhase = 'getup';
           this.kdTimer = COMBAT_CFG.kdGetupTime;
           this.anim.play(this.kdFaceUp >= 0 ? 'getup' : 'getupFaceDown', {restart:true, fade:0.05, speed:0.85 / COMBAT_CFG.kdGetupTime});
@@ -3152,6 +3493,9 @@ class Fighter{
       if(!this.anim.playing('action') && !this.anim.playing('upper')) this.state = 'idle';
     }
 
+    { const L = ARENA.inner - 0.4;                                    // стены арены
+      if(this.pos.x > L){ this.pos.x = L; if(this.vx > 0) this.vx = -this.vx*0.3; } else if(this.pos.x < -L){ this.pos.x = -L; if(this.vx < 0) this.vx = -this.vx*0.3; }
+      if(this.pos.z > L){ this.pos.z = L; if(this.vz > 0) this.vz = -this.vz*0.3; } else if(this.pos.z < -L){ this.pos.z = -L; if(this.vz < 0) this.vz = -this.vz*0.3; } }
     this.root.rotation.y = this.yaw;
 
     const nowAir = this.pos.y > 0.001;
@@ -3173,6 +3517,7 @@ class Fighter{
 
     this.anim.play(nowAir ? 'jump' : (!moving || lockedCtrl || seriousBusy) ? 'idle' : running ? 'run' : 'walk', {layer:'base', fade:0.13});
     this.anim.update(dt);
+    if(this.rd) this.applyRagdoll();
 
     const stepNo = Math.floor((this.phase - Math.PI/2)/Math.PI);
     if(stepNo !== this.lastStep){
@@ -3199,20 +3544,28 @@ const INVENTORY = (()=>{
       icon:seriousIcon,
       color:'#ffbe6b',
       cd:0,
-      maxCd:6,
+      maxCd:13,
       use:() => ({ used: typeof triggerSeriousPunch === 'function' && triggerSeriousPunch() })
     },
-    {
-      name:'Рывок',
-      icon:dashIcon,
-      color:'#8fe3ff',
-      cd:0,
-      maxCd:1.3,
-      btnId:'btnDash',
-      use:() => ({ used: typeof triggerDash === 'function' && triggerDash() })
-    },
-    null, null
+    null, null, null
   ];
+  // Рывок не в панели быстрого доступа: только Shift/Q и кнопка на экране
+  const dash = {
+    name:'Рывок', cd:0, maxCd:6.5, btnId:'btnDash',
+    use:() => ({ used: typeof triggerDash === 'function' && triggerDash() })
+  };
+  function paintDash(flash){
+    const btn = $(dash.btnId); if(!btn) return;
+    const p = Math.max(0, Math.min(1, 1 - (dash.cd||0)/dash.maxCd));
+    btn.style.setProperty('--p', p.toFixed(3));
+    btn.classList.toggle('cooling', (dash.cd||0) > 0);
+    if(flash){ btn.classList.remove('ready'); void btn.offsetWidth; btn.classList.add('ready'); setTimeout(()=>btn.classList.remove('ready'), 520); }
+  }
+  function useDash(){
+    if(dash.cd > 0) return;
+    const res = dash.use();
+    if(res && res.used){ dash.cd = dash.maxCd; paintDash(); }
+  }
   const slotEls = [], cdEls = [];
 
   function build(){
@@ -3298,12 +3651,13 @@ const INVENTORY = (()=>{
       it.cd = Math.max(0, it.cd - dt);
       paint(i, it.cd === 0);
     }
+    if(dash.cd){ dash.cd = Math.max(0, dash.cd - dt); paintDash(dash.cd === 0); }
   }
 
   function bonusDamage(){ return 0; }
 
   build();
-  return { slots, setSlot, useHotbar, update, bonusDamage, render };
+  return { slots, setSlot, useHotbar, useDash, update, bonusDamage, render };
 })();
 
 const SETTINGS = (()=>{
@@ -4401,7 +4755,7 @@ $('btnAttack').addEventListener('pointerdown', e => {
 $('btnDash').addEventListener('pointerdown', e => {
   if(screenMode !== 'playing') return;
   e.preventDefault(); e.stopPropagation();
-  INVENTORY.useHotbar(1, true);
+  INVENTORY.useDash();
 });
 $('btnJump').addEventListener('pointerdown', e => {
   if(screenMode !== 'playing') return;
@@ -4477,7 +4831,7 @@ addEventListener('keydown',e=>{
 
   keys[e.code] = true;
   if(e.code==='KeyV' && !e.repeat) setView((viewMode+1)%3);
-  if((e.code==='ShiftLeft' || e.code==='ShiftRight' || e.code==='KeyQ') && !e.repeat){ e.preventDefault(); INVENTORY.useHotbar(1, true); return; }
+  if((e.code==='ShiftLeft' || e.code==='ShiftRight' || e.code==='KeyQ') && !e.repeat){ e.preventDefault(); INVENTORY.useDash(); return; }
   if(e.code==='Space'){ e.preventDefault(); if(!e.repeat) triggerJump(); return; }
   if(e.repeat) return;
 
@@ -4690,7 +5044,7 @@ function resolveFighterSeriousHit(attacker, fDir){
   let hits = 0, lastHp = 0, totalDmg = 0, hitLocalPlayer = false, maxClose = 0;
 
   for(const f of fighters){
-    if(f === attacker || f.isInvulnerable()) continue;
+    if(f === attacker || f.isInvulnerable(true)) continue;
     const dx = f.pos.x - p.x, dz = f.pos.z - p.z;
     const fwd = dx * fDir.x + dz * fDir.z;
     const side = Math.abs(dx * (-fDir.z) + dz * fDir.x);
@@ -4938,11 +5292,13 @@ function loop(){
       pivot.set(p.x, p.y+1.3, p.z);
       const d = dir.y<0 ? Math.min(dist,(pivot.y-0.2)/-dir.y) : dist;
       camera.position.copy(pivot).addScaledVector(dir,d);
+      arenaClampCam(camera.position);
       camera.lookAt(pivot);
     } else {
       pivot.set(p.x+Math.cos(yaw)*0.65, p.y+1.75, p.z-Math.sin(yaw)*0.65);
       const d = dir.y>0 ? Math.min(dist,(pivot.y-0.2)/dir.y) : dist;
       camera.position.copy(pivot).addScaledVector(dir,-d);
+      arenaClampCam(camera.position);
     }
   }
 
@@ -4954,7 +5310,7 @@ function loop(){
   }
 
   $('cross').style.setProperty('--gap', (pMove.moving?(pMove.running?13:9):5) + punch*6 + 'px');
-  floor.position.set(Math.round(p.x/4)*4, 0, Math.round(p.z/4)*4);
+  // пол больше не ездит за игроком: мир конечный, плита 400×400 накрывает всю арену
   sun.position.set(p.x+8, 16, p.z+6);
   sun.target.position.set(p.x,0,p.z);
 
